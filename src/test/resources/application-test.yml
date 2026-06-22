@@ -8,7 +8,8 @@ spring:
 
 dispatch:
   poll-interval-ms: 200
-  stuck-job-timeout-minutes: 1
+  stuck-job-timeout-ms: 2000
+  sweep-interval-ms: 1000
 
 logging:
   level:

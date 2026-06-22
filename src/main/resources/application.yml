@@ -27,8 +27,9 @@ dispatch:
   max-per-tenant-per-cycle: 5
   core-pool-size: 10
   max-pool-size: 10
-  queue-capacity: 0
-  stuck-job-timeout-minutes: 5
+  queue-capacity: 100
+  stuck-job-timeout-ms: 300000
+  sweep-interval-ms: 60000
 
 notification:
   default-max-attempts: 5
