@@ -91,6 +91,17 @@ problem (outbox pattern, idempotent receivers on the provider side) that the bri
 At-least-once with a bounded, *documented* re-send window is the honest, pragmatic choice over
 silently claiming a stronger guarantee than what's actually implemented.
 
+**Plain `Long tenantId`/`templateId`/etc. columns — not `@ManyToOne` JPA relationships**
+Every cross-entity reference (e.g. `AppUser.tenantId`, later `Notification.templateId`) is a
+bare foreign-key column, not a managed JPA association. The dispatch path is the highest-traffic,
+highest-concurrency code in this service, and `@ManyToOne`/lazy-loading introduces N+1 query
+risk and session-affinity gotchas (`LazyInitializationException` across thread boundaries) that
+are easy to trip over in a background worker thread. A plain id column plus an explicit
+repository lookup when the related entity is actually needed is more verbose but behaves
+predictably under concurrency. Tradeoff accepted: Hibernate won't generate FK constraints for
+these columns automatically (consistent with the already-accepted "no migrations" tradeoff
+above) — referential integrity is enforced in the service layer instead.
+
 ## Design Pattern Choices
 
 **Strategy — `ChannelSender`, `BackoffStrategy`, `RateLimiter`, `JobSelectionStrategy`, `TemplateRenderer`**
