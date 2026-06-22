@@ -27,8 +27,8 @@ say so and update the log, don't silently diverge from it.
 H2 console (dev only): `http://localhost:8080/h2-console`, JDBC URL
 `jdbc:h2:file:./data/notifications`, user `sa`, no password.
 
-Seeded accounts (see `SeedDataRunner`): a platform admin and at least one tenant admin, documented
-in `README.md` once seeding is implemented.
+Seeded accounts (see `SeedDataRunner`): a platform admin and a demo tenant admin — credentials
+in `README.md`.
 
 ## Conventions
 
@@ -39,7 +39,8 @@ in `README.md` once seeding is implemented.
   migrations unless asked.
 - **Tenant scoping always comes from the authenticated principal**, never from a client-supplied
   path/body tenant id. Any new tenant-scoped endpoint must resolve `tenantId` via
-  `AuthenticatedUser`, not a request parameter — this is the IDOR/tenant-spoofing defense.
+  `AppUserPrincipal.requireTenantId()`, not a request parameter — this is the IDOR/tenant-spoofing
+  defense.
 - **Status transitions only happen through `Notification.transitionTo(...)`.** Don't set
   `Notification.status` directly anywhere else — the rich-enum state machine
   (`NotificationStatus.canTransitionTo`) is the single point of truth, by design.

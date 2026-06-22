@@ -12,6 +12,9 @@ target/
 ### Claude Code local overrides (personal, not shared) ###
 .claude/settings.local.json
 
+### Raw session transcript - contains local paths/email; review before sharing (see dev-notes/README.md) ###
+dev-notes/session-transcript.jsonl
+
 ### STS ###
 .apt_generated
 .classpath
