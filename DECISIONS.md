@@ -199,6 +199,16 @@ message; in-app is cheap and fast) — a single per-tenant number would force on
 four channels. Per-tenant+channel (with an optional "ALL channels" fallback row) reflects that
 reality and matches how rate limits work in real notification platforms.
 
+**Idempotency-key race is resolved at the DB constraint, not just the existence check**
+The "does this key already exist" lookup in `NotificationService.send()` has an inherent
+check-then-act race: two truly concurrent requests with the same key can both pass the check
+before either commits. Rather than adding a lock to close the window, `send()` catches the
+`DataIntegrityViolationException` from the `(tenant_id, idempotency_key)` unique constraint and
+re-fetches the row the other request just created — the loser of the race still gets back the
+correct, single resource instead of an unhandled 500. The unique constraint is the actual
+source of truth for "exactly one row per key"; the upfront lookup is just a fast path that
+avoids unnecessary validation work on the common (non-racing) case.
+
 **Idempotency key is optional and client-suppliable; server generates one if omitted**
 Supports both calling styles: a client that wants to safely retry its own HTTP call without
 double-creating a notification (supplies a key) and one that just wants a one-off send without

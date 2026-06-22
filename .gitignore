@@ -9,6 +9,9 @@ target/
 *.db
 *.trace.db
 
+### Claude Code local overrides (personal, not shared) ###
+.claude/settings.local.json
+
 ### STS ###
 .apt_generated
 .classpath

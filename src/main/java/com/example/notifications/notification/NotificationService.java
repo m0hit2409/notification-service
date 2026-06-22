@@ -12,6 +12,7 @@ import com.example.notifications.tenant.TenantStatus;
 import com.example.notifications.template.Template;
 import com.example.notifications.template.TemplateRepository;
 import org.springframework.context.ApplicationEventPublisher;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.domain.Specification;
@@ -64,7 +65,14 @@ public class NotificationService {
         runValidators(new NotificationValidationContext(template, request.recipient(), request.variables()));
 
         Notification notification = notificationFactory.fromSingleRequest(request, template);
-        return notificationRepository.save(notification);
+        try {
+            return notificationRepository.save(notification);
+        } catch (DataIntegrityViolationException ex) {
+            // Lost a genuine race against a concurrent request carrying the same idempotency
+            // key - the unique constraint caught what the earlier existence check couldn't.
+            return notificationRepository.findByTenantIdAndIdempotencyKey(tenantId, notification.getIdempotencyKey())
+                    .orElseThrow(() -> ex);
+        }
     }
 
     public BulkSendResponse sendBulk(Long tenantId, BulkSendRequest request) {

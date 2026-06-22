@@ -7,9 +7,18 @@ spring:
       ddl-auto: create-drop
 
 dispatch:
-  poll-interval-ms: 200
+  poll-interval-ms: 100
+  batch-size: 10
+  max-per-tenant-per-cycle: 3
   stuck-job-timeout-ms: 2000
   sweep-interval-ms: 1000
+
+notification:
+  backoff:
+    base-seconds: 0
+    factor: 1.0
+    cap-seconds: 0
+    jitter-millis: 50
 
 logging:
   level:
