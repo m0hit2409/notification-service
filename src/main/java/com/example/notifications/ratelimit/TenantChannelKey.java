@@ -1,4 +1,4 @@
-package com.example.notifications.dispatch;
+package com.example.notifications.ratelimit;
 
 import com.example.notifications.channel.Channel;
 

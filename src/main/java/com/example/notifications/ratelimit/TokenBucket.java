@@ -1,4 +1,4 @@
-package com.example.notifications.dispatch;
+package com.example.notifications.ratelimit;
 
 import java.time.Duration;
 import java.time.Instant;

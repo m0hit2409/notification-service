@@ -102,6 +102,18 @@ predictably under concurrency. Tradeoff accepted: Hibernate won't generate FK co
 these columns automatically (consistent with the already-accepted "no migrations" tradeoff
 above) — referential integrity is enforced in the service layer instead.
 
+**Rate-limit cache invalidation via an event, not a direct method call**
+`TokenBucketRateLimiter` caches a resolved `TokenBucket` per (tenant, channel) so "high volume"
+dispatch isn't paying a DB round-trip per notification just to check the rate limit. When
+`RateLimitService` updates a tenant's limit or a platform ceiling, the cached bucket needs to be
+evicted so the new value takes effect. A direct call from `RateLimitService` into
+`TokenBucketRateLimiter` would create a circular constructor dependency (the limiter already
+depends on the service to resolve limits on a cache miss). Publishing a
+`RateLimitConfigChangedEvent` that `TokenBucketRateLimiter` listens for breaks the cycle the same
+way the audit-trail Observer does elsewhere — Spring's event bus, not a getter/setter cycle.
+Tradeoff accepted: a config change resets that bucket to full capacity rather than smoothly
+adjusting it — config changes are rare admin actions, so this is a non-issue in practice.
+
 ## Design Pattern Choices
 
 **Strategy — `ChannelSender`, `BackoffStrategy`, `RateLimiter`, `JobSelectionStrategy`, `TemplateRenderer`**
