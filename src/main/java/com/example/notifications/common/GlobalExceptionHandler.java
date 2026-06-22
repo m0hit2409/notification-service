@@ -1,5 +1,7 @@
 package com.example.notifications.common;
 
+import com.example.notifications.notification.IllegalStateTransitionException;
+import com.example.notifications.notification.NotificationValidationException;
 import jakarta.validation.ConstraintViolationException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -45,6 +47,16 @@ public class GlobalExceptionHandler {
     @ExceptionHandler(ForbiddenException.class)
     public ResponseEntity<ApiError> handleForbidden(ForbiddenException ex) {
         return ResponseEntity.status(HttpStatus.FORBIDDEN).body(ApiError.of("FORBIDDEN", ex.getMessage()));
+    }
+
+    @ExceptionHandler(NotificationValidationException.class)
+    public ResponseEntity<ApiError> handleNotificationValidation(NotificationValidationException ex) {
+        return ResponseEntity.badRequest().body(ApiError.of("VALIDATION_ERROR", ex.getMessage()));
+    }
+
+    @ExceptionHandler(IllegalStateTransitionException.class)
+    public ResponseEntity<ApiError> handleIllegalStateTransition(IllegalStateTransitionException ex) {
+        return ResponseEntity.status(HttpStatus.CONFLICT).body(ApiError.of("CONFLICT", ex.getMessage()));
     }
 
     @ExceptionHandler(AccessDeniedException.class)

@@ -15,10 +15,10 @@ public abstract class AbstractMockChannelSender implements ChannelSender {
     public final SendOutcome send(SendContext context) {
         simulateLatency();
         String recipient = context.recipient().toLowerCase();
-        if (recipient.contains("failtransient")) {
+        if (recipient.contains(FailureMarkers.TRANSIENT)) {
             return SendOutcome.transientFailure("simulated transient failure (recipient marker)");
         }
-        if (recipient.contains("failpermanent")) {
+        if (recipient.contains(FailureMarkers.PERMANENT)) {
             return SendOutcome.permanentFailure("simulated permanent failure (recipient marker)");
         }
         if (ThreadLocalRandom.current().nextDouble() < randomFailureRate) {

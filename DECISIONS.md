@@ -193,6 +193,23 @@ double-creating a notification (supplies a key) and one that just wants a one-of
 thinking about it (server generates a key — uniqueness is still enforced internally, but there's
 no meaningful "retry" to dedupe against since the client never repeats the call).
 
+**`NotificationValidator` chain holds only per-recipient rules; tenant/channel checks are upfront guard clauses**
+The original sketch put template-exists, tenant-active, channel-enabled, variables-present, and
+recipient-format all in one chain. Tenant-active and channel-enabled don't depend on the
+recipient at all — for a bulk send, running them per-recipient would mean identical, redundant
+DB lookups N times, and worse, a suspended tenant would show up as the *same rejection reason
+repeated N times* in the response instead of one clear top-level 403. They're now ordinary guard
+clauses in `NotificationService` that abort the whole request/batch once, upfront. The chain
+itself holds exactly the rules whose outcome actually varies per recipient (required-variables,
+recipient-format) — a better-justified scope for Chain of Responsibility than the original
+omnibus version, and it's still where a future per-tenant volume cap or denylist rule would go.
+
+**Recipient format validation is skipped for a recognized failure-injection marker**
+SMS recipients must match a phone-number-shaped regex, which can't embed a readable string like
+`failtransient`. Rather than weakening the regex for everyone, `RecipientFormatValidator` checks
+for the marker first and short-circuits format validation when present — keeping one uniform
+failure-injection convention across all four channels instead of a different trick per channel.
+
 **Channels are mocked/simulated, not real provider integrations**
 No SendGrid/Twilio/FCM accounts, no API keys to manage, and no external dependency for a grader
 to provision. Mock senders support deterministic failure markers (recipient containing
