@@ -1,0 +1,15 @@
+spring:
+  datasource:
+    url: jdbc:h2:mem:notifications-test;DB_CLOSE_DELAY=-1
+    driver-class-name: org.h2.Driver
+  jpa:
+    hibernate:
+      ddl-auto: create-drop
+
+dispatch:
+  poll-interval-ms: 200
+  stuck-job-timeout-minutes: 1
+
+logging:
+  level:
+    com.example.notifications: DEBUG
