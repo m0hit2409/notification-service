@@ -1,5 +1,6 @@
 package com.example.notifications.tenant;
 
+import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -11,6 +12,7 @@ import java.util.List;
 @RestController
 @RequestMapping("/api/v1/tenants")
 @PreAuthorize("hasRole('PLATFORM_ADMIN')")
+@Tag(name = "Tenants", description = "Tenant lifecycle management (platform admin)")
 public class TenantController {
 
     private final TenantService tenantService;

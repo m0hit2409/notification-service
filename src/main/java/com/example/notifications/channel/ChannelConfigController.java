@@ -1,6 +1,7 @@
 package com.example.notifications.channel;
 
 import com.example.notifications.user.AppUserPrincipal;
+import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
@@ -11,6 +12,7 @@ import java.util.List;
 @RestController
 @RequestMapping("/api/v1/channels")
 @PreAuthorize("hasRole('TENANT_ADMIN')")
+@Tag(name = "Channel Config", description = "Per-tenant channel enable/disable (tenant admin)")
 public class ChannelConfigController {
 
     private final ChannelConfigService channelConfigService;

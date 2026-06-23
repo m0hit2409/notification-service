@@ -1,8 +1,6 @@
 package com.example.notifications.dispatch;
 
 import com.example.notifications.notification.Notification;
-import com.example.notifications.notification.NotificationRepository;
-import com.example.notifications.notification.NotificationStatus;
 import com.example.notifications.ratelimit.RateLimiter;
 import com.example.notifications.ratelimit.TenantChannelKey;
 import org.slf4j.Logger;
@@ -22,7 +20,7 @@ public class NotificationPoller {
 
     private final JobSelectionStrategy jobSelectionStrategy;
     private final RateLimiter rateLimiter;
-    private final NotificationRepository notificationRepository;
+    private final JobClaimer jobClaimer;
     private final DispatchWorker dispatchWorker;
     private final Executor dispatchExecutor;
 
@@ -30,11 +28,11 @@ public class NotificationPoller {
     private int batchSize;
 
     public NotificationPoller(JobSelectionStrategy jobSelectionStrategy, RateLimiter rateLimiter,
-                               NotificationRepository notificationRepository, DispatchWorker dispatchWorker,
+                               JobClaimer jobClaimer, DispatchWorker dispatchWorker,
                                @Qualifier("dispatchExecutor") Executor dispatchExecutor) {
         this.jobSelectionStrategy = jobSelectionStrategy;
         this.rateLimiter = rateLimiter;
-        this.notificationRepository = notificationRepository;
+        this.jobClaimer = jobClaimer;
         this.dispatchWorker = dispatchWorker;
         this.dispatchExecutor = dispatchExecutor;
     }
@@ -47,8 +45,7 @@ public class NotificationPoller {
             if (!rateLimiter.tryAcquire(key)) {
                 continue; // throttled - stays due, picked up again next cycle, doesn't block others
             }
-            int claimed = notificationRepository.claim(candidate.getId(), candidate.getVersion(), NotificationStatus.IN_PROGRESS, now);
-            if (claimed == 1) {
+            if (jobClaimer.claim(candidate, now)) {
                 Long id = candidate.getId();
                 dispatchExecutor.execute(() -> dispatchWorker.process(id));
             } else {

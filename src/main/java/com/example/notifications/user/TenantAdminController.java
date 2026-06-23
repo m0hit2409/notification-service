@@ -1,5 +1,6 @@
 package com.example.notifications.user;
 
+import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -13,6 +14,7 @@ import org.springframework.web.bind.annotation.RestController;
 @RestController
 @RequestMapping("/api/v1/tenants/{tenantId}/admins")
 @PreAuthorize("hasRole('PLATFORM_ADMIN')")
+@Tag(name = "Tenant Admins", description = "Provision tenant admin accounts (platform admin)")
 public class TenantAdminController {
 
     private final UserService userService;

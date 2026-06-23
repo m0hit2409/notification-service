@@ -7,12 +7,12 @@ Guidance for Claude Code (and any other AI assistant) working in this repository
 A multi-tenant notification service (Spring Boot) — multi-channel sends (email/SMS/push/in-app),
 tenant-defined templates with variable substitution, scheduled + immediate sends, per-tenant rate
 limiting, retries with backoff, delivery tracking/audit trail, bounded-worker-pool concurrent
-dispatch with per-tenant fairness, dedup on retry. Built as a take-home assignment under a
-48-hour limit — see `Multi-tenant Notification Service.pdf` for the original brief.
+dispatch with per-tenant fairness, dedup on retry. See `Multi-tenant Notification Service.pdf`
+for the original requirements brief.
 
 Full design is in `DECISIONS.md` (what was chosen and why, including design-pattern rationale)
 and the original planning document referenced in `dev-notes/` (raw planning transcript/plan
-file, kept per the assignment's "include all raw files used during development" requirement).
+file, kept per the project's "include all raw files used during development" guideline).
 Read `DECISIONS.md` before changing an existing architectural choice — if you disagree with one,
 say so and update the log, don't silently diverge from it.
 
@@ -44,11 +44,15 @@ in `README.md`.
 - **Status transitions only happen through `Notification.transitionTo(...)`.** Don't set
   `Notification.status` directly anywhere else — the rich-enum state machine
   (`NotificationStatus.canTransitionTo`) is the single point of truth, by design.
-- **New channel / backoff strategy / rate limiter / fairness policy / validation rule** should be
-  addable as one new class (implementing the relevant `Strategy` interface or
-  `NotificationValidator`), with zero edits to `DispatchWorker`, `NotificationPoller`, or
-  `NotificationService`. If a change requires touching those classes to add a variant, something
-  is wrong with the abstraction — stop and reconsider rather than pushing through.
+- **New channel / backoff strategy / rate limiter / fairness policy / validation rule** must be
+  addable with **zero edits to `DispatchWorker`, `NotificationPoller`, or `NotificationService`** —
+  the dispatch core never learns about variants. If a change requires touching those classes to add
+  a variant, something is wrong with the abstraction — stop and reconsider rather than pushing
+  through. How a variant is *selected* depends on injection style (see `DECISIONS.md` →
+  "Two extension shapes"): the `List`-injected strategies (`ChannelSender`, `NotificationValidator`)
+  are genuinely *add a class and you're done*; the single-bean strategies (`BackoffStrategy`,
+  `RateLimiter`, `JobSelectionStrategy`, `TemplateRenderer`) are *swap the active bean* — a second
+  `@Component` of the same type needs `@Primary`/`@Qualifier` or it won't start.
 - Package layout is by feature/domain (`tenant`, `template`, `channel`, `notification`,
   `dispatch`, `delivery`, `ratelimit`, `user`, `common`), not by technical layer.
 
@@ -59,13 +63,13 @@ in `README.md`.
 - Integration tests (`@SpringBootTest` + `MockMvc`, H2, `test` profile) for REST flows, RBAC/
   tenant isolation, and end-to-end dispatch (poll → send → status), using Awaitility to wait on
   the background scheduler rather than sleeping fixed durations.
-- Every new core flow needs a test before being considered done — this is an explicit grading
-  criterion for the assignment, not a nice-to-have.
+- Every new core flow needs a test before being considered done — this is an explicit
+  requirement, not a nice-to-have.
 
 ## Working agreement for this repo
 
 - Commit at meaningful checkpoints (end of each build phase, not one giant commit) — multiple
-  commits are an explicit submission expectation.
+  commits are expected.
 - Update `DECISIONS.md` at the time a decision is made, not retroactively.
 - Don't reach for distributed-systems tooling (Kafka/RabbitMQ/Redis/multi-service splits) — the
   brief explicitly excludes this; the dispatch engine is intentionally a DB-backed queue + bounded

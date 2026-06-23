@@ -50,4 +50,19 @@ class RetryDecisionTest {
         NotificationStatus next = retryDecision.nextStatus(notification, SendOutcome.transientFailure("timeout"));
         assertThat(next).isEqualTo(NotificationStatus.DEAD_LETTER);
     }
+
+    // nextStatusAfterExhaustion is the same boundary StuckJobSweeper delegates to when recovering
+    // a stuck job with no SendOutcome to evaluate - covered directly here rather than only
+    // indirectly through nextStatus().
+    @Test
+    void exhaustionBoundaryAllowsRetryWhileAttemptsRemain() {
+        Notification notification = notificationWithAttempts(2, 5);
+        assertThat(retryDecision.nextStatusAfterExhaustion(notification)).isEqualTo(NotificationStatus.RETRY_SCHEDULED);
+    }
+
+    @Test
+    void exhaustionBoundaryDeadLettersOnceAttemptCountReachesMax() {
+        Notification notification = notificationWithAttempts(5, 5);
+        assertThat(retryDecision.nextStatusAfterExhaustion(notification)).isEqualTo(NotificationStatus.DEAD_LETTER);
+    }
 }

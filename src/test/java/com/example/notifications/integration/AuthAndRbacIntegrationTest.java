@@ -17,6 +17,21 @@ class AuthAndRbacIntegrationTest extends IntegrationTestSupport {
                 .andExpect(status().isUnauthorized());
     }
 
+    // The OpenAPI docs pages are permitted without auth so Swagger UI itself is browsable, but
+    // that permit-list must stay scoped to /v3/api-docs and /swagger-ui - it must not leak into
+    // /api/** (covered above) or any other path.
+    @Test
+    void apiDocsAndSwaggerUiAreReachableWithoutAuth() throws Exception {
+        mockMvc.perform(get("/v3/api-docs"))
+                .andExpect(status().isOk());
+
+        mockMvc.perform(get("/v3/api-docs.yaml"))
+                .andExpect(status().isOk());
+
+        mockMvc.perform(get("/swagger-ui/index.html"))
+                .andExpect(status().isOk());
+    }
+
     @Test
     void tenantAdminCannotAccessPlatformAdminEndpoints() throws Exception {
         TenantAdminAccount account = createTenantWithAdmin("rbac-tenant");

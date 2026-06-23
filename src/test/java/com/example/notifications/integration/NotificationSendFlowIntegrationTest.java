@@ -6,6 +6,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.http.MediaType;
 
 import java.time.Duration;
+import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.Callable;
@@ -40,8 +41,10 @@ class NotificationSendFlowIntegrationTest extends IntegrationTestSupport {
         JsonNode detail = awaitStatus(account, id, "SENT", Duration.ofSeconds(5));
         assertThat(detail.get("attempts")).hasSize(1);
         assertThat(detail.get("attempts").get(0).get("status").asText()).isEqualTo("SUCCESS");
-        assertThat(detail.get("statusEvents")).hasSize(1);
-        assertThat(detail.get("statusEvents").get(0).get("toStatus").asText()).isEqualTo("SENT");
+        // claim (-> IN_PROGRESS) and outcome (-> SENT) are both audited, not just the outcome
+        assertThat(detail.get("statusEvents")).hasSize(2);
+        assertThat(detail.get("statusEvents").get(0).get("toStatus").asText()).isEqualTo("IN_PROGRESS");
+        assertThat(detail.get("statusEvents").get(1).get("toStatus").asText()).isEqualTo("SENT");
     }
 
     @Test
@@ -138,6 +141,27 @@ class NotificationSendFlowIntegrationTest extends IntegrationTestSupport {
         mockMvc.perform(post("/api/v1/notifications").with(account.auth())
                         .contentType(MediaType.APPLICATION_JSON).content(body))
                 .andExpect(status().isForbidden());
+    }
+
+    @Test
+    void scheduledSendStaysPendingThenFiresOnceItsTimeArrives() throws Exception {
+        var account = createTenantWithAdmin("send-scheduled");
+        long templateId = createTemplate(account, "tpl", "EMAIL", "s", "b");
+        String scheduledAt = Instant.now().plusSeconds(1).toString();
+        String body = objectMapper.writeValueAsString(Map.of("templateId", templateId,
+                "recipient", "user@example.com", "scheduledAt", scheduledAt));
+
+        String response = mockMvc.perform(post("/api/v1/notifications").with(account.auth())
+                        .contentType(MediaType.APPLICATION_JSON).content(body))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.status").value("PENDING"))
+                .andReturn().getResponse().getContentAsString();
+        long id = objectMapper.readTree(response).get("id").asLong();
+
+        mockMvc.perform(get("/api/v1/notifications/" + id).with(account.auth()))
+                .andExpect(jsonPath("$.status").value("PENDING"));
+
+        awaitStatus(account, id, "SENT", Duration.ofSeconds(8));
     }
 
     @Test

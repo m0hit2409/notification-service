@@ -6,12 +6,9 @@ import java.util.LinkedHashSet;
 import java.util.Map;
 import java.util.Set;
 import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 
 @Component
 public class SimpleVariableTemplateRenderer implements TemplateRenderer {
-
-    private static final Pattern VARIABLE_PATTERN = Pattern.compile("\\{\\{\\s*([a-zA-Z0-9_]+)\\s*}}");
 
     @Override
     public RenderedContent render(Template template, Map<String, String> variables) {
@@ -28,7 +25,7 @@ public class SimpleVariableTemplateRenderer implements TemplateRenderer {
         if (text == null) {
             return null;
         }
-        Matcher matcher = VARIABLE_PATTERN.matcher(text);
+        Matcher matcher = VariableSyntax.matcher(text);
         StringBuilder result = new StringBuilder();
         int lastEnd = 0;
         while (matcher.find()) {

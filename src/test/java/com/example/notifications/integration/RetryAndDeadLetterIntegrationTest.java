@@ -40,8 +40,9 @@ class RetryAndDeadLetterIntegrationTest extends IntegrationTestSupport {
         detail.get("attempts").forEach(attempt ->
                 assertThat(attempt.get("status").asText()).isEqualTo("TRANSIENT_FAILURE"));
 
-        // every attempt and every status transition is in the audit trail, not just the outcome
-        assertThat(detail.get("statusEvents")).hasSizeGreaterThanOrEqualTo(detail.get("maxAttempts").asInt());
+        // every attempt and every status transition is in the audit trail, not just the outcome:
+        // one claim event (-> IN_PROGRESS) plus one outcome event per attempt
+        assertThat(detail.get("statusEvents")).hasSize(2 * detail.get("maxAttempts").asInt());
     }
 
     private long sendTo(TenantAdminAccount account, long templateId, String recipient) throws Exception {

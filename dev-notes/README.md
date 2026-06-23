@@ -1,7 +1,7 @@
 # Dev Notes
 
-Raw artifacts from the AI-assisted development process, kept per the assignment's "include all
-raw files used during development" requirement.
+Raw artifacts from the AI-assisted development process, kept per the project's "include all
+raw files used during development" guideline.
 
 - `development-plan.md` — the HLD/LLD development plan (entities, API contracts, sequence
   diagrams, design-pattern rationale) discussed and approved with Claude Code before any code

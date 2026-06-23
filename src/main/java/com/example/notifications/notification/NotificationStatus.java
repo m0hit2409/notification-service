@@ -4,7 +4,10 @@ import java.util.EnumMap;
 import java.util.Map;
 import java.util.Set;
 
-// State pattern: each status owns its own legal-transition set - see DECISIONS.md
+// Table-driven state machine: one central EnumMap (TRANSITIONS) is the single source of truth for
+// which status->status moves are legal, queried via canTransitionTo(). Not GoF per-state State
+// (no per-constant transition bodies) - a static transition table is simpler for this fixed,
+// small set of statuses. See DECISIONS.md.
 public enum NotificationStatus {
     PENDING,
     IN_PROGRESS,

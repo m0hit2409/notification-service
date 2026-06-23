@@ -52,18 +52,20 @@ class RateLimitIntegrationTest extends IntegrationTestSupport {
                     .andExpect(status().isCreated());
         }
 
-        // not all 6 dispatch instantly - the limiter is doing something, not a no-op
-        Thread.sleep(50);
-        String afterBurst = mockMvc.perform(get("/api/v1/notifications?status=SENT&size=20").with(account.auth()))
-                .andReturn().getResponse().getContentAsString();
-        int sentImmediately = objectMapper.readTree(afterBurst).get("totalElements").asInt();
-        assertThat(sentImmediately).isLessThan(6);
+        // not all 6 dispatch instantly - the limiter is doing something, not a no-op. Wait on the
+        // real signal (dispatch has begun) instead of a fixed sleep: with capacity 2 + refill
+        // 2/sec it takes ~2s to drain all 6, so the moment the first one reaches SENT, the bucket
+        // provably hasn't refilled enough to have sent all of them.
+        await().atMost(Duration.ofSeconds(2)).until(() -> sentCount(account) >= 1);
+        assertThat(sentCount(account)).isLessThan(6);
 
         // but every one of them eventually gets dispatched - throttled, not dropped
-        await().atMost(Duration.ofSeconds(8)).untilAsserted(() -> {
-            String response = mockMvc.perform(get("/api/v1/notifications?status=SENT&size=20").with(account.auth()))
-                    .andReturn().getResponse().getContentAsString();
-            assertThat(objectMapper.readTree(response).get("totalElements").asInt()).isEqualTo(6);
-        });
+        await().atMost(Duration.ofSeconds(8)).untilAsserted(() -> assertThat(sentCount(account)).isEqualTo(6));
+    }
+
+    private int sentCount(TenantAdminAccount account) throws Exception {
+        String response = mockMvc.perform(get("/api/v1/notifications?status=SENT&size=20").with(account.auth()))
+                .andReturn().getResponse().getContentAsString();
+        return objectMapper.readTree(response).get("totalElements").asInt();
     }
 }

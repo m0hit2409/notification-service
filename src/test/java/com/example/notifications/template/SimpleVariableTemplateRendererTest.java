@@ -40,4 +40,17 @@ class SimpleVariableTemplateRendererTest {
 
         assertThat(rendered.body()).isEqualTo("no placeholders here");
     }
+
+    // Template.extractVariableNames() (send-time validation) and this renderer share
+    // VariableSyntax - a token only one of them recognized would let validation pass while
+    // rendering throws MissingVariableException later. Whitespace-inside-braces is the edge case
+    // most likely to drift if the grammar were ever re-duplicated.
+    @Test
+    void validatorAndRendererAgreeOnWhitespaceInsidePlaceholders() {
+        Template template = new Template(1L, "t", Channel.EMAIL, null, "Hi {{  firstName  }}");
+
+        assertThat(template.extractVariableNames()).containsExactly("firstName");
+        RenderedContent rendered = renderer.render(template, Map.of("firstName", "Asha"));
+        assertThat(rendered.body()).isEqualTo("Hi Asha");
+    }
 }

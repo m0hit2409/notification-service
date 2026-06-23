@@ -2,6 +2,7 @@ package com.example.notifications.notification;
 
 import com.example.notifications.channel.Channel;
 import com.example.notifications.user.AppUserPrincipal;
+import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
@@ -17,6 +18,7 @@ import java.time.Instant;
 @RestController
 @RequestMapping("/api/v1/notifications")
 @PreAuthorize("hasRole('TENANT_ADMIN')")
+@Tag(name = "Notifications", description = "Send, list, cancel, and inspect notifications (tenant admin)")
 public class NotificationController {
 
     private final NotificationService notificationService;

@@ -2,12 +2,12 @@
 
 ## Context
 
-48-hour Spring Boot take-home: multi-channel sends (email/SMS/push/in-app), tenant-defined
+Spring Boot project: multi-channel sends (email/SMS/push/in-app), tenant-defined
 templates with variable substitution, scheduled + immediate sends, per-tenant rate limiting,
 retries with backoff, delivery tracking/audit trail, bounded-worker-pool concurrency with
 per-tenant fairness, dedup on retry. Scoping is intentionally on us — breadth/depth and the
-AI-assisted workflow are both graded (README, CLAUDE.md, skills used, raw dev files are required
-submission artifacts). The design must favor **extensibility** (new channels/retry
+AI-assisted workflow both matter (README, CLAUDE.md, skills used, raw dev files are expected
+deliverables). The design must favor **extensibility** (new channels/retry
 policies/rate-limit algorithms/fairness policies/validation rules addable without touching
 existing code) with **deliberately named design patterns**.
 
@@ -117,123 +117,523 @@ exactly-once) delivery across a worker crash mid-send; HTTP Basic with seeded us
 
 # Part B — Low-Level Design (LLD)
 
-## B.1 Class Diagram
+Diagrams rendered with [Mermaid](https://mermaid.js.org/) — GitHub renders these natively in
+the file preview; most editors with a Mermaid plugin do too.
 
-```java
-// ── tenant ──────────────────────────────────────────────────────────────
-class Tenant { Long id; String name; TenantStatus status; Instant createdAt, updatedAt; }
-enum TenantStatus { ACTIVE, SUSPENDED }
-class TenantLimitCeiling { Long id; Long tenantId; Channel channel /*null=ALL*/; int capacity; double refillPerSecond; }
+## B.1 Class Diagrams
 
-// ── user ────────────────────────────────────────────────────────────────
-class AppUser { Long id; String username; String passwordHash; Role role; Long tenantId /*null for PLATFORM_ADMIN*/; Instant createdAt; }
-enum Role { PLATFORM_ADMIN, TENANT_ADMIN }
-class AuthenticatedUser { Long userId; Long tenantId; Role role; Long requireTenantId(); }
+One diagram per package, matching the package layout above. Stereotypes: `<<interface>>`,
+`<<enumeration>>`, `<<record>>` (Java record — immutable value type), `<<abstract>>`.
 
-// ── template ────────────────────────────────────────────────────────────
-class Template {
-  Long id; Long tenantId; String name; Channel channel; String subject /*nullable*/; String body;
-  boolean active; Instant createdAt, updatedAt;
-  Set<String> extractVariableNames();           // scans subject+body for {{x}}
-}
-interface TemplateRenderer { RenderedContent render(Template t, Map<String,String> vars); }
-record RenderedContent(String subject, String body) {}
-class SimpleVariableTemplateRenderer implements TemplateRenderer { /* regex {{x}} substitution */ }
-class MissingVariableException extends RuntimeException { Set<String> missing; }
+### tenant
 
-// ── channel ─────────────────────────────────────────────────────────────
-enum Channel { EMAIL, SMS, PUSH, IN_APP }
-class ChannelConfig { Long id; Long tenantId; Channel channel; boolean enabled; String settingsJson; Instant createdAt, updatedAt; }
-interface ChannelSender { Channel channel(); SendOutcome send(SendContext ctx); }
-record SendContext(String recipient, String renderedSubject, String renderedBody) {}
-record SendOutcome(boolean success, FailureType failureType, String errorMessage) {}
-enum FailureType { NONE, TRANSIENT, PERMANENT }
-abstract class AbstractMockChannelSender implements ChannelSender {
-  // Template Method: shared failure-marker + random-failure-rate logic
-  protected SendOutcome simulate(SendContext ctx) { /* "failtransient"/"failpermanent" markers + configured random rate */ }
-}
-class EmailChannelSender extends AbstractMockChannelSender { Channel channel() { return EMAIL; } }
-class SmsChannelSender   extends AbstractMockChannelSender { Channel channel() { return SMS; } }
-class PushChannelSender  extends AbstractMockChannelSender { Channel channel() { return PUSH; } }
-class InAppChannelSender extends AbstractMockChannelSender { Channel channel() { return IN_APP; } }
-class ChannelSenderRegistry { Map<Channel,ChannelSender> byChannel; ChannelSender resolve(Channel c); }
-class UnsupportedChannelException extends RuntimeException {}
-
-// ── ratelimit ───────────────────────────────────────────────────────────
-class TenantRateLimit { Long id; Long tenantId; Channel channel /*null=ALL*/; int capacity; double refillPerSecond; }
-record TenantChannelKey(Long tenantId, Channel channel) {}
-interface RateLimiter { boolean tryAcquire(TenantChannelKey key); }
-class TokenBucket { double capacity, refillPerSecond, tokens; Instant lastRefill; synchronized boolean tryConsume(int n); }
-class TokenBucketRateLimiter implements RateLimiter { ConcurrentHashMap<TenantChannelKey,TokenBucket> buckets; }
-class RateLimitService {
-  TenantRateLimit getEffectiveLimit(Long tenantId, Channel channel);
-  void setTenantLimit(Long tenantId, Channel channel, int capacity, double refill); // validates <= ceiling
-  TenantLimitCeiling setCeiling(Long tenantId, Channel channel, int capacity, double refill); // platform admin
-}
-
-// ── notification ────────────────────────────────────────────────────────
-enum NotificationStatus {
-  PENDING, IN_PROGRESS, RETRY_SCHEDULED, SENT, FAILED, DEAD_LETTER, CANCELLED;
-  boolean canTransitionTo(NotificationStatus next);
-}
-class Notification {
-  Long id; Long tenantId; Long templateId; Channel channel; String recipient;
-  Map<String,String> variables; String idempotencyKey; String batchId /*nullable*/;
-  Instant scheduledAt /*nullable*/; NotificationStatus status; int attemptCount; int maxAttempts;
-  Instant nextAttemptAt; long version; Instant createdAt, updatedAt;
-  void transitionTo(NotificationStatus next, String reason);  // throws IllegalStateTransitionException
-  boolean isDue(Instant now);
-}
-record SendNotificationRequest(Long templateId, String recipient, Map<String,String> variables, Instant scheduledAt, String idempotencyKey) {}
-record BulkSendRequest(Long templateId, List<BulkRecipient> recipients) {}
-record BulkRecipient(String recipient, Map<String,String> variables) {}
-interface NotificationValidator { void validate(NotificationValidationContext ctx); }
-record NotificationValidationContext(Tenant tenant, Template template, String recipient, Map<String,String> variables) {}
-class TemplateExistsValidator implements NotificationValidator {}
-class RequiredVariablesPresentValidator implements NotificationValidator {}
-class ChannelEnabledValidator implements NotificationValidator {}
-class RecipientFormatValidator implements NotificationValidator {}
-class NotificationFactory {
-  Notification fromSingleRequest(SendNotificationRequest req, Tenant t, Template tmpl);
-  List<Notification> fromBulkRequest(BulkSendRequest req, Tenant t, Template tmpl);
-}
-class NotificationService {
-  Notification send(SendNotificationRequest req, AuthenticatedUser principal);
-  BulkSendResult sendBulk(BulkSendRequest req, AuthenticatedUser principal);
-  Notification cancel(Long id, AuthenticatedUser principal);
-  Page<Notification> list(NotificationFilter filter, Pageable pageable, AuthenticatedUser principal);
-  NotificationDetail getDetail(Long id, AuthenticatedUser principal);
-}
-
-// ── dispatch ────────────────────────────────────────────────────────────
-interface JobSelectionStrategy { List<Notification> selectDueJobs(Instant now, int batchSize); }
-class RoundRobinByTenantSelection implements JobSelectionStrategy { /* ROW_NUMBER() OVER (PARTITION BY tenant_id ...) */ }
-interface BackoffStrategy { Duration nextDelay(int attemptNumber); }
-class ExponentialBackoffWithJitter implements BackoffStrategy { Duration base; double factor; Duration cap; }
-class RetryDecision { NotificationStatus nextStatus(Notification n, SendOutcome outcome); }
-class NotificationPoller { @Scheduled void poll(); }
-class DispatchWorker { @Transactional void process(Long notificationId); }
-class StuckJobSweeper { @Scheduled void sweep(); /* IN_PROGRESS past timeout -> RETRY_SCHEDULED */ }
-class DispatchExecutorConfig { @Bean ThreadPoolTaskExecutor dispatchExecutor(); }
-
-// ── delivery ────────────────────────────────────────────────────────────
-class DeliveryAttempt { Long id; Long notificationId; int attemptNumber; AttemptStatus status; String errorMessage; Instant startedAt, completedAt; }
-enum AttemptStatus { SUCCESS, TRANSIENT_FAILURE, PERMANENT_FAILURE }
-class NotificationStatusEvent { Long id; Long notificationId; NotificationStatus fromStatus, toStatus; Instant occurredAt; String reason; }
-class NotificationStatusChangedEvent { Long notificationId; NotificationStatus from, to; String reason; } // Spring ApplicationEvent
-class StatusEventAuditListener { @EventListener void onStatusChanged(NotificationStatusChangedEvent e); }
-class DeliveryReportService {
-  Page<Notification> query(ReportFilter filter, Pageable pageable, Long tenantId);
-  ReportSummary summarize(ReportFilter filter, Long tenantId);
-}
-record ReportSummary(Map<Channel, Map<NotificationStatus, Long>> countsByChannelAndStatus) {}
-
-// ── common ──────────────────────────────────────────────────────────────
-class GlobalExceptionHandler {} // @RestControllerAdvice
-record ApiError(String code, String message, List<FieldError> fieldErrors, Instant timestamp) {}
+```mermaid
+classDiagram
+    class Tenant {
+        Long id
+        String name
+        TenantStatus status
+        Instant createdAt
+        Instant updatedAt
+    }
+    class TenantStatus {
+        <<enumeration>>
+        ACTIVE
+        SUSPENDED
+    }
+    class TenantLimitCeiling {
+        Long id
+        Long tenantId
+        Channel channel
+        int capacity
+        double refillPerSecond
+    }
+    Tenant --> TenantStatus
 ```
 
-## B.2 Database Schema (DDL)
+### user
+
+```mermaid
+classDiagram
+    class AppUser {
+        Long id
+        String username
+        String passwordHash
+        Role role
+        Long tenantId
+        Instant createdAt
+    }
+    class Role {
+        <<enumeration>>
+        PLATFORM_ADMIN
+        TENANT_ADMIN
+    }
+    class AuthenticatedUser {
+        Long userId
+        Long tenantId
+        Role role
+        +requireTenantId() Long
+    }
+    AppUser --> Role
+    AuthenticatedUser --> Role
+```
+
+### template
+
+```mermaid
+classDiagram
+    class Template {
+        Long id
+        Long tenantId
+        String name
+        Channel channel
+        String subject
+        String body
+        boolean active
+        Instant createdAt
+        Instant updatedAt
+        +extractVariableNames() Set~String~
+    }
+    class TemplateRenderer {
+        <<interface>>
+        +render(Template, Map) RenderedContent
+    }
+    class RenderedContent {
+        <<record>>
+        String subject
+        String body
+    }
+    class SimpleVariableTemplateRenderer {
+        +render(Template, Map) RenderedContent
+    }
+    class MissingVariableException {
+        Set~String~ missing
+    }
+    TemplateRenderer <|.. SimpleVariableTemplateRenderer
+    SimpleVariableTemplateRenderer ..> RenderedContent : returns
+    SimpleVariableTemplateRenderer ..> MissingVariableException : throws
+```
+
+### channel
+
+```mermaid
+classDiagram
+    class Channel {
+        <<enumeration>>
+        EMAIL
+        SMS
+        PUSH
+        IN_APP
+    }
+    class ChannelConfig {
+        Long id
+        Long tenantId
+        Channel channel
+        boolean enabled
+        String settingsJson
+        Instant createdAt
+        Instant updatedAt
+    }
+    class ChannelSender {
+        <<interface>>
+        +channel() Channel
+        +send(SendContext) SendOutcome
+    }
+    class SendContext {
+        <<record>>
+        String recipient
+        String renderedSubject
+        String renderedBody
+    }
+    class SendOutcome {
+        <<record>>
+        boolean success
+        FailureType failureType
+        String errorMessage
+    }
+    class FailureType {
+        <<enumeration>>
+        NONE
+        TRANSIENT
+        PERMANENT
+    }
+    class AbstractMockChannelSender {
+        <<abstract>>
+        #simulate(SendContext) SendOutcome
+    }
+    class EmailChannelSender {
+        +channel() Channel
+    }
+    class SmsChannelSender {
+        +channel() Channel
+    }
+    class PushChannelSender {
+        +channel() Channel
+    }
+    class InAppChannelSender {
+        +channel() Channel
+    }
+    class ChannelSenderRegistry {
+        Map~Channel, ChannelSender~ byChannel
+        +resolve(Channel) ChannelSender
+    }
+    class UnsupportedChannelException
+
+    ChannelSender <|.. AbstractMockChannelSender
+    AbstractMockChannelSender <|-- EmailChannelSender
+    AbstractMockChannelSender <|-- SmsChannelSender
+    AbstractMockChannelSender <|-- PushChannelSender
+    AbstractMockChannelSender <|-- InAppChannelSender
+    ChannelSenderRegistry ..> ChannelSender : resolves
+    ChannelSenderRegistry ..> UnsupportedChannelException : throws
+    SendOutcome --> FailureType
+```
+
+### ratelimit
+
+```mermaid
+classDiagram
+    class TenantRateLimit {
+        Long id
+        Long tenantId
+        Channel channel
+        int capacity
+        double refillPerSecond
+    }
+    class TenantChannelKey {
+        <<record>>
+        Long tenantId
+        Channel channel
+    }
+    class RateLimiter {
+        <<interface>>
+        +tryAcquire(TenantChannelKey) boolean
+    }
+    class TokenBucket {
+        double capacity
+        double refillPerSecond
+        double tokens
+        Instant lastRefill
+        +tryConsume(int) boolean
+    }
+    class TokenBucketRateLimiter {
+        Map~TenantChannelKey, TokenBucket~ buckets
+    }
+    class RateLimitService {
+        +getEffectiveLimit(Long, Channel) TenantRateLimit
+        +setTenantLimit(Long, Channel, int, double)
+        +setCeiling(Long, Channel, int, double) TenantLimitCeiling
+    }
+    RateLimiter <|.. TokenBucketRateLimiter
+    TokenBucketRateLimiter --> TokenBucket
+    TokenBucketRateLimiter ..> TenantChannelKey
+    RateLimitService ..> TenantRateLimit
+```
+
+### notification
+
+```mermaid
+classDiagram
+    class NotificationStatus {
+        <<enumeration>>
+        PENDING
+        IN_PROGRESS
+        RETRY_SCHEDULED
+        SENT
+        FAILED
+        DEAD_LETTER
+        CANCELLED
+        +canTransitionTo(NotificationStatus) boolean
+    }
+    class Notification {
+        Long id
+        Long tenantId
+        Long templateId
+        Channel channel
+        String recipient
+        Map~String, String~ variables
+        String idempotencyKey
+        String batchId
+        Instant scheduledAt
+        NotificationStatus status
+        int attemptCount
+        int maxAttempts
+        Instant nextAttemptAt
+        long version
+        Instant createdAt
+        Instant updatedAt
+        +transitionTo(NotificationStatus, String)
+        +isDue(Instant) boolean
+    }
+    class SendNotificationRequest {
+        <<record>>
+        Long templateId
+        String recipient
+        Map~String, String~ variables
+        Instant scheduledAt
+        String idempotencyKey
+    }
+    class BulkSendRequest {
+        <<record>>
+        Long templateId
+        List~BulkRecipient~ recipients
+    }
+    class BulkRecipient {
+        <<record>>
+        String recipient
+        Map~String, String~ variables
+    }
+    class NotificationValidator {
+        <<interface>>
+        +validate(NotificationValidationContext)
+    }
+    class NotificationValidationContext {
+        <<record>>
+        Tenant tenant
+        Template template
+        String recipient
+        Map~String, String~ variables
+    }
+    class TemplateExistsValidator
+    class RequiredVariablesPresentValidator
+    class ChannelEnabledValidator
+    class RecipientFormatValidator
+    class NotificationFactory {
+        +fromSingleRequest(SendNotificationRequest, Tenant, Template) Notification
+        +fromBulkRequest(BulkSendRequest, Tenant, Template) List~Notification~
+    }
+    class NotificationService {
+        +send(SendNotificationRequest, AuthenticatedUser) Notification
+        +sendBulk(BulkSendRequest, AuthenticatedUser) BulkSendResult
+        +cancel(Long, AuthenticatedUser) Notification
+        +list(NotificationFilter, Pageable, AuthenticatedUser) Page~Notification~
+        +getDetail(Long, AuthenticatedUser) NotificationDetail
+    }
+
+    Notification --> NotificationStatus
+    NotificationValidator <|.. TemplateExistsValidator
+    NotificationValidator <|.. RequiredVariablesPresentValidator
+    NotificationValidator <|.. ChannelEnabledValidator
+    NotificationValidator <|.. RecipientFormatValidator
+    NotificationService ..> NotificationFactory : uses
+    NotificationService ..> NotificationValidator : runs chain
+    NotificationFactory ..> Notification : creates
+```
+
+### dispatch
+
+```mermaid
+classDiagram
+    class JobSelectionStrategy {
+        <<interface>>
+        +selectDueJobs(Instant, int) List~Notification~
+    }
+    class RoundRobinByTenantSelection {
+        +selectDueJobs(Instant, int) List~Notification~
+    }
+    class BackoffStrategy {
+        <<interface>>
+        +nextDelay(int) Duration
+    }
+    class ExponentialBackoffWithJitter {
+        Duration base
+        double factor
+        Duration cap
+        +nextDelay(int) Duration
+    }
+    class RetryDecision {
+        +nextStatus(Notification, SendOutcome) NotificationStatus
+    }
+    class NotificationPoller {
+        +poll()
+    }
+    class DispatchWorker {
+        +process(Long)
+    }
+    class StuckJobSweeper {
+        +sweep()
+    }
+    class DispatchExecutorConfig {
+        +dispatchExecutor() ThreadPoolTaskExecutor
+    }
+
+    JobSelectionStrategy <|.. RoundRobinByTenantSelection
+    BackoffStrategy <|.. ExponentialBackoffWithJitter
+    NotificationPoller ..> JobSelectionStrategy : selects jobs
+    NotificationPoller ..> DispatchWorker : submits to executor
+    DispatchWorker ..> RetryDecision : decides next status
+    DispatchWorker ..> BackoffStrategy : schedules retry
+```
+
+### delivery
+
+```mermaid
+classDiagram
+    class DeliveryAttempt {
+        Long id
+        Long notificationId
+        int attemptNumber
+        AttemptStatus status
+        String errorMessage
+        Instant startedAt
+        Instant completedAt
+    }
+    class AttemptStatus {
+        <<enumeration>>
+        SUCCESS
+        TRANSIENT_FAILURE
+        PERMANENT_FAILURE
+    }
+    class NotificationStatusEvent {
+        Long id
+        Long notificationId
+        NotificationStatus fromStatus
+        NotificationStatus toStatus
+        Instant occurredAt
+        String reason
+    }
+    class NotificationStatusChangedEvent {
+        <<record>>
+        Long notificationId
+        NotificationStatus from
+        NotificationStatus to
+        String reason
+    }
+    class StatusEventAuditListener {
+        +onStatusChanged(NotificationStatusChangedEvent)
+    }
+    class DeliveryReportService {
+        +query(ReportFilter, Pageable, Long) Page~Notification~
+        +summarize(ReportFilter, Long) ReportSummary
+    }
+    class ReportSummary {
+        <<record>>
+        Map~Channel, Map~NotificationStatus, Long~~ countsByChannelAndStatus
+    }
+
+    DeliveryAttempt --> AttemptStatus
+    NotificationStatusEvent --> NotificationStatus
+    StatusEventAuditListener ..> NotificationStatusChangedEvent : listens for
+    StatusEventAuditListener ..> NotificationStatusEvent : writes
+    DeliveryReportService ..> ReportSummary : builds
+```
+
+### common
+
+```mermaid
+classDiagram
+    class GlobalExceptionHandler
+    class ApiError {
+        <<record>>
+        String code
+        String message
+        List~FieldError~ fieldErrors
+        Instant timestamp
+    }
+    GlobalExceptionHandler ..> ApiError : returns
+```
+
+## B.2 Database Schema
+
+Entity-relationship overview, followed by the exact DDL.
+
+```mermaid
+erDiagram
+    TENANT ||--o{ APP_USER : has
+    TENANT ||--o{ TENANT_LIMIT_CEILING : has
+    TENANT ||--o{ TEMPLATE : owns
+    TENANT ||--o{ CHANNEL_CONFIG : configures
+    TENANT ||--o{ TENANT_RATE_LIMIT : configures
+    TENANT ||--o{ NOTIFICATION : sends
+    TEMPLATE ||--o{ NOTIFICATION : renders
+    NOTIFICATION ||--o{ DELIVERY_ATTEMPT : has
+    NOTIFICATION ||--o{ NOTIFICATION_STATUS_EVENT : has
+
+    TENANT {
+        bigint id PK
+        varchar name
+        varchar status
+        timestamp created_at
+        timestamp updated_at
+    }
+    TENANT_LIMIT_CEILING {
+        bigint id PK
+        bigint tenant_id FK
+        varchar channel "nullable = ALL channels"
+        int capacity
+        double refill_per_second
+    }
+    APP_USER {
+        bigint id PK
+        varchar username
+        varchar password_hash
+        varchar role
+        bigint tenant_id FK "nullable for PLATFORM_ADMIN"
+        timestamp created_at
+    }
+    TEMPLATE {
+        bigint id PK
+        bigint tenant_id FK
+        varchar name
+        varchar channel
+        varchar subject
+        text body
+        boolean is_active
+        timestamp created_at
+        timestamp updated_at
+    }
+    CHANNEL_CONFIG {
+        bigint id PK
+        bigint tenant_id FK
+        varchar channel
+        boolean enabled
+        text settings_json
+        timestamp created_at
+        timestamp updated_at
+    }
+    TENANT_RATE_LIMIT {
+        bigint id PK
+        bigint tenant_id FK
+        varchar channel "nullable = ALL"
+        int capacity
+        double refill_per_second
+    }
+    NOTIFICATION {
+        bigint id PK
+        bigint tenant_id FK
+        bigint template_id FK
+        varchar channel
+        varchar recipient
+        text variables_json
+        varchar idempotency_key
+        varchar batch_id
+        timestamp scheduled_at
+        varchar status
+        int attempt_count
+        int max_attempts
+        timestamp next_attempt_at
+        bigint version
+        timestamp created_at
+        timestamp updated_at
+    }
+    DELIVERY_ATTEMPT {
+        bigint id PK
+        bigint notification_id FK
+        int attempt_number
+        varchar status
+        varchar error_message
+        timestamp started_at
+        timestamp completed_at
+    }
+    NOTIFICATION_STATUS_EVENT {
+        bigint id PK
+        bigint notification_id FK
+        varchar from_status
+        varchar to_status
+        timestamp occurred_at
+        varchar reason
+    }
+```
 
 ```sql
 CREATE TABLE tenant (
@@ -319,20 +719,32 @@ CREATE INDEX idx_status_event_notification ON notification_status_event (notific
 
 ## B.3 State Diagram — `NotificationStatus`
 
+```mermaid
+stateDiagram-v2
+    [*] --> PENDING
+
+    PENDING --> IN_PROGRESS : claimed by poller
+    PENDING --> CANCELLED : cancel
+
+    IN_PROGRESS --> SENT : success
+    IN_PROGRESS --> FAILED : permanent failure
+    IN_PROGRESS --> RETRY_SCHEDULED : transient failure, attempts remain
+    IN_PROGRESS --> DEAD_LETTER : transient failure, attempts exhausted
+
+    RETRY_SCHEDULED --> IN_PROGRESS : next due time reached
+    RETRY_SCHEDULED --> CANCELLED : cancel
+
+    SENT --> [*]
+    FAILED --> [*]
+    DEAD_LETTER --> [*]
+    CANCELLED --> [*]
 ```
- PENDING ──cancel──▶ CANCELLED (terminal)
-   │ claimed by poller
-   ▼
- IN_PROGRESS ──success──▶ SENT (terminal)
-   │        ──permanent failure──▶ FAILED (terminal)
-   │ transient failure, attempts remain
-   ▼
- RETRY_SCHEDULED ──cancel──▶ CANCELLED (terminal)
-   │ next due time reached → back to IN_PROGRESS
-   │ attempts exhausted
-   ▼
- DEAD_LETTER (terminal)
-```
+
+> Note: `DEAD_LETTER` is reached directly from `IN_PROGRESS`, not via `RETRY_SCHEDULED` — the
+> "attempts exhausted" check happens at the moment a transient failure occurs, while still
+> `IN_PROGRESS`. (An earlier ASCII sketch of this diagram drew the edge through
+> `RETRY_SCHEDULED`, which would imply scheduling a retry that's never actually taken — fixed
+> here since a state diagram is exactly where that kind of ambiguity becomes a real bug.)
 
 `NotificationStatus.canTransitionTo` encodes exactly this graph; `Notification.transitionTo`
 throws `IllegalStateTransitionException` (→ HTTP 409) on any edge not in the graph — e.g.
@@ -341,44 +753,165 @@ cancelling something already `SENT`.
 ## B.4 Sequence Diagrams
 
 **Single send** — `POST /notifications`
-1. Controller → `NotificationService.send(req, principal)`
-2. Service → `TemplateRepository.findByIdAndTenantId(...)` → `Template`
-3. Service → run `NotificationValidator` chain (template-exists, required-variables-present,
-   channel-enabled, recipient-format) — throws on first failure → 400
-4. Service → idempotency check: existing `(tenantId, idempotencyKey)` row? → return it instead
-   of creating a duplicate
-5. Service → `NotificationFactory.fromSingleRequest(...)` → `Notification(status=PENDING)`
-6. Service → `NotificationRepository.save(...)` → Controller → 201
+
+```mermaid
+sequenceDiagram
+    actor TenantAdmin
+    participant Controller
+    participant NotificationService
+    participant TemplateRepository
+    participant Validators as NotificationValidator(s)
+    participant NotificationFactory
+    participant NotificationRepository
+
+    TenantAdmin->>Controller: POST /notifications
+    Controller->>NotificationService: send(req, principal)
+    NotificationService->>TemplateRepository: findByIdAndTenantId(...)
+    TemplateRepository-->>NotificationService: Template
+
+    NotificationService->>Validators: validate(context)
+    Note right of Validators: template-exists, variables-present,<br/>channel-enabled, recipient-format
+    alt validation fails
+        Validators-->>Controller: throws -> 400
+    end
+
+    NotificationService->>NotificationRepository: findByTenantIdAndIdempotencyKey(...)
+    alt already exists
+        NotificationRepository-->>NotificationService: existing Notification
+        NotificationService-->>Controller: return existing (no duplicate)
+    else new
+        NotificationService->>NotificationFactory: fromSingleRequest(req, template)
+        NotificationFactory-->>NotificationService: Notification(status=PENDING)
+        NotificationService->>NotificationRepository: save(notification)
+        NotificationRepository-->>NotificationService: saved
+        NotificationService-->>Controller: 201 Created
+    end
+```
 
 **Bulk send** — `POST /notifications/bulk`
-1. Controller → `NotificationService.sendBulk(req, principal)`
-2. Service validates the template once; per recipient, runs the format validator individually —
-   bad rows are rejected, good rows proceed (partial success, not all-or-nothing)
-3. Service → `NotificationFactory.fromBulkRequest(...)` → `List<Notification>` sharing one
-   `batchId` → `saveAll(...)`
-4. Controller → 201 with `{ batchId, accepted: [...], rejected: [...] }`
+
+```mermaid
+sequenceDiagram
+    actor TenantAdmin
+    participant Controller
+    participant NotificationService
+    participant Validators as NotificationValidator(s)
+    participant NotificationFactory
+    participant NotificationRepository
+
+    TenantAdmin->>Controller: POST /notifications/bulk
+    Controller->>NotificationService: sendBulk(req, principal)
+    NotificationService->>NotificationService: validate template once
+
+    loop each recipient
+        NotificationService->>Validators: validate(context)
+        alt valid
+            Validators-->>NotificationService: ok -> accepted
+        else invalid
+            Validators-->>NotificationService: throws -> rejected (+ reason)
+        end
+    end
+
+    NotificationService->>NotificationFactory: fromBulkRequest(template, batchId, accepted)
+    NotificationFactory-->>NotificationService: List~Notification~ (shared batchId)
+    NotificationService->>NotificationRepository: saveAll(...)
+    NotificationRepository-->>NotificationService: saved
+    NotificationService-->>Controller: 201 { batchId, accepted, rejected }
+```
 
 **Dispatch cycle** — `NotificationPoller.poll()` every ~500ms
-1. `JobSelectionStrategy.selectDueJobs(now, batchSize)` → fair, round-robin-by-tenant candidate
-   list
-2. Per candidate: `RateLimiter.tryAcquire(tenantId, channel)` → if denied, skip (stays
-   due, retried next cycle — a throttled tenant never blocks others)
-3. Atomic claim: `UPDATE notification SET status='IN_PROGRESS', version=version+1 WHERE id=? AND
-   version=?` → 0 rows updated means another thread/cycle already claimed it → skip
-4. Claimed → `executor.submit(() -> DispatchWorker.process(id))`
-5. `DispatchWorker.process` (new transaction): render template → resolve `ChannelSender` via
-   registry → `send(...)` → save `DeliveryAttempt` → `RetryDecision.nextStatus(...)` →
-   `notification.transitionTo(next, reason)` → if `RETRY_SCHEDULED`, set `nextAttemptAt = now +
-   BackoffStrategy.nextDelay(attemptCount)` → save → `publishEvent(...)` →
-   `StatusEventAuditListener` (same transaction, synchronous `@EventListener`) writes the
-   `NotificationStatusEvent` row. Commit lands status + attempt + audit row atomically.
 
-**Cancel** — `POST /notifications/{id}/cancel`: load → assert tenant ownership →
-`transitionTo(CANCELLED, ...)` (409 if not `PENDING`/`RETRY_SCHEDULED`) → save → publish → 200.
+```mermaid
+sequenceDiagram
+    participant Poller as NotificationPoller
+    participant JobSelection as JobSelectionStrategy
+    participant RateLimiter
+    participant NotificationRepository
+    participant Executor as ThreadPoolTaskExecutor
+    participant Worker as DispatchWorker
+    participant Sender as ChannelSender
+    participant Notification
+    participant Publisher as ApplicationEventPublisher
+    participant AuditListener as StatusEventAuditListener
 
-**Rate-limit config update** — `PUT /rate-limits/{channel}`: load `TenantLimitCeiling` for
-`(tenantId, channel-or-ALL)` → reject (400) if requested `capacity`/`refillPerSecond` exceeds the
-ceiling → save `TenantRateLimit` → 200.
+    loop every ~500ms
+        Poller->>JobSelection: selectDueJobs(now, batchSize)
+        JobSelection-->>Poller: fair, round-robin-by-tenant candidates
+
+        loop each candidate
+            Poller->>RateLimiter: tryAcquire(tenantId, channel)
+            alt denied
+                RateLimiter-->>Poller: false (stays due, retried next cycle)
+            else allowed
+                Poller->>NotificationRepository: claim(id, version) [CAS UPDATE]
+                alt lost race
+                    NotificationRepository-->>Poller: 0 rows updated, skip
+                else claimed
+                    Poller->>Executor: submit(process(id))
+                    Executor->>Worker: process(id)
+                    Worker->>Sender: send(context)
+                    Sender-->>Worker: SendOutcome
+                    Worker->>NotificationRepository: save(DeliveryAttempt)
+                    Worker->>Notification: transitionTo(next, reason)
+                    Notification-->>Worker: pendingEvent
+                    Worker->>Publisher: publishEvent(event)
+                    Publisher->>AuditListener: onStatusChanged(event)
+                    Note right of AuditListener: same transaction - status,<br/>attempt, and audit row commit atomically
+                    AuditListener->>NotificationRepository: save(NotificationStatusEvent)
+                end
+            end
+        end
+    end
+```
+
+**Cancel** — `POST /notifications/{id}/cancel`
+
+```mermaid
+sequenceDiagram
+    actor TenantAdmin
+    participant Controller
+    participant NotificationService
+    participant NotificationRepository
+    participant Notification
+    participant Publisher as ApplicationEventPublisher
+
+    TenantAdmin->>Controller: POST /notifications/{id}/cancel
+    Controller->>NotificationService: cancel(id, principal)
+    NotificationService->>NotificationRepository: findByIdAndTenantId(id, tenantId)
+    NotificationRepository-->>NotificationService: Notification
+    NotificationService->>Notification: transitionTo(CANCELLED, reason)
+    alt illegal transition (already terminal)
+        Notification-->>Controller: throws IllegalStateTransitionException -> 409
+    else legal
+        Notification-->>NotificationService: pendingEvent
+        NotificationService->>NotificationRepository: save(notification)
+        NotificationService->>Publisher: publishEvent(event)
+        NotificationService-->>Controller: 200 OK
+    end
+```
+
+**Rate-limit config update** — `PUT /rate-limits/{channel}`
+
+```mermaid
+sequenceDiagram
+    actor TenantAdmin
+    participant Controller
+    participant RateLimitService
+    participant CeilingRepo as TenantLimitCeilingRepository
+    participant RateLimitRepo as TenantRateLimitRepository
+
+    TenantAdmin->>Controller: PUT /rate-limits/{channel}
+    Controller->>RateLimitService: setTenantLimit(tenantId, channel, capacity, refill)
+    RateLimitService->>CeilingRepo: findByTenantIdAndChannel(tenantId, channel-or-ALL)
+    CeilingRepo-->>RateLimitService: ceiling
+    alt exceeds ceiling
+        RateLimitService-->>Controller: throws -> 400
+    else within ceiling
+        RateLimitService->>RateLimitRepo: save(TenantRateLimit)
+        RateLimitRepo-->>RateLimitService: saved
+        RateLimitService-->>Controller: 200 OK
+    end
+```
 
 ## B.5 API Contracts
 
@@ -456,19 +989,19 @@ fairness "under load" — many threads issuing concurrent UPDATEs to the same `n
 table. SQLite's single-writer model serializes (or `SQLITE_BUSY`s) concurrent writers even in
 WAL mode, which would force defensive retry-on-busy logic that has nothing to do with the actual
 problem being demonstrated. H2 gives real JDBC row-level locking semantics within a single JVM —
-matching what Postgres would give — without requiring an external service for a grader to start
+matching what Postgres would give — without requiring an external service for a reviewer to start
 before they can run the app. Tradeoff accepted: H2 isn't a production DB; documented in README
 as a "would swap for Postgres in production" limitation.
 
 **No Lombok**
 Alternatives: `@Data`/`@RequiredArgsConstructor` etc. Chosen instead: plain getters/setters and
-records. A human grader reads this code cold, possibly without the Lombok IDE plugin — explicit
+records. A human reviewer reads this code cold, possibly without the Lombok IDE plugin — explicit
 code is more reviewable than annotation-generated code they have to trust. Tradeoff accepted:
 more boilerplate in entity classes.
 
 **Hibernate `ddl-auto=update`, no Flyway/Liquibase**
 Migrations earn their keep when a schema evolves across deployments/environments over time —
-that doesn't happen in a single-run 48-hour take-home. Explicitly documented as a "would use
+that doesn't happen in a single-run build like this. Explicitly documented as a "would use
 migrations in production" simplification, not presented as the production-grade choice.
 
 **Maven + wrapper, not Gradle**
@@ -480,7 +1013,7 @@ reachable to generate the wrapped project.
 
 **DB-backed job table + in-JVM scheduler — not Kafka/RabbitMQ/Redis, not a pure in-memory queue**
 The brief explicitly excludes "distributed systems or microservices" — an external broker would
-be exactly that, plus setup the grader would have to run. A pure in-memory queue would lose all
+be exactly that, plus setup the reviewer would have to run. A pure in-memory queue would lose all
 pending-job state on restart, which conflicts directly with "delivery state transitions...
 should be persisted with an audit trail": an in-memory queue's contents aren't durable or
 auditable the moment the process restarts. The DB table is simultaneously the queue, the

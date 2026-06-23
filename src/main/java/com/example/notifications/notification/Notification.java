@@ -15,13 +15,14 @@ import jakarta.persistence.Table;
 import jakarta.persistence.Transient;
 import jakarta.persistence.UniqueConstraint;
 import jakarta.persistence.Version;
+import org.springframework.data.domain.AbstractAggregateRoot;
 
 import java.time.Instant;
 import java.util.Map;
 
 @Entity
 @Table(name = "notification", uniqueConstraints = @UniqueConstraint(columnNames = {"tenant_id", "idempotency_key"}))
-public class Notification {
+public class Notification extends AbstractAggregateRoot<Notification> {
 
     @Id
     @GeneratedValue(strategy = GenerationType.IDENTITY)
@@ -76,8 +77,10 @@ public class Notification {
     @Column(nullable = false)
     private Instant updatedAt = Instant.now();
 
-    // Domain event raised by transitionTo(), drained and published by the service layer -
-    // entities aren't Spring beans, so they can't hold an ApplicationEventPublisher themselves.
+    // Mirror of the event registered with AbstractAggregateRoot in transitionTo(). The normal
+    // persist path needs nothing here - Spring Data auto-publishes registered events on save().
+    // This reference exists only for JobClaimer, which claims via a bulk CAS UPDATE and never
+    // save()s this instance, so it has to publish the audit event explicitly.
     @Transient
     private NotificationStatusChangedEvent pendingEvent;
 
@@ -106,7 +109,10 @@ public class Notification {
         NotificationStatus previous = this.status;
         this.status = next;
         this.updatedAt = Instant.now();
-        this.pendingEvent = new NotificationStatusChangedEvent(this.id, previous, next, reason);
+        // registerEvent() => Spring Data publishes this on repository.save() via @DomainEvents,
+        // so the common persist path can't forget to emit the audit row. The returned reference
+        // is retained only for JobClaimer's no-save() claim path (see field comment above).
+        this.pendingEvent = registerEvent(new NotificationStatusChangedEvent(this.id, previous, next, reason));
     }
 
     public NotificationStatusChangedEvent consumePendingEvent() {

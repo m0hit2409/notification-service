@@ -16,13 +16,10 @@ import java.time.Instant;
 import java.util.LinkedHashSet;
 import java.util.Set;
 import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 
 @Entity
 @Table(name = "template", uniqueConstraints = @UniqueConstraint(columnNames = {"tenant_id", "name"}))
 public class Template {
-
-    private static final Pattern VARIABLE_PATTERN = Pattern.compile("\\{\\{\\s*([a-zA-Z0-9_]+)\\s*}}");
 
     @Id
     @GeneratedValue(strategy = GenerationType.IDENTITY)
@@ -75,7 +72,7 @@ public class Template {
         if (text == null) {
             return;
         }
-        Matcher matcher = VARIABLE_PATTERN.matcher(text);
+        Matcher matcher = VariableSyntax.matcher(text);
         while (matcher.find()) {
             into.add(matcher.group(1));
         }

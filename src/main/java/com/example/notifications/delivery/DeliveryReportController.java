@@ -2,6 +2,7 @@ package com.example.notifications.delivery;
 
 import com.example.notifications.channel.Channel;
 import com.example.notifications.user.AppUserPrincipal;
+import io.swagger.v3.oas.annotations.tags.Tag;
 import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
@@ -15,6 +16,7 @@ import java.time.Instant;
 @RestController
 @RequestMapping("/api/v1/reports")
 @PreAuthorize("hasRole('TENANT_ADMIN')")
+@Tag(name = "Delivery Reports", description = "Aggregate delivery status summaries (tenant admin)")
 public class DeliveryReportController {
 
     private final DeliveryReportService deliveryReportService;

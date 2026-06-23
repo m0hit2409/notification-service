@@ -1,6 +1,7 @@
 package com.example.notifications.template;
 
 import com.example.notifications.user.AppUserPrincipal;
+import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -13,6 +14,7 @@ import java.util.List;
 @RestController
 @RequestMapping("/api/v1/templates")
 @PreAuthorize("hasRole('TENANT_ADMIN')")
+@Tag(name = "Templates", description = "Tenant-defined templates with {{variable}} substitution (tenant admin)")
 public class TemplateController {
 
     private final TemplateService templateService;

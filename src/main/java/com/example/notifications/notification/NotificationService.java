@@ -3,7 +3,6 @@ package com.example.notifications.notification;
 import com.example.notifications.channel.ChannelConfigService;
 import com.example.notifications.common.ForbiddenException;
 import com.example.notifications.common.NotFoundException;
-import com.example.notifications.common.NotificationStatusChangedEvent;
 import com.example.notifications.delivery.DeliveryAttemptRepository;
 import com.example.notifications.delivery.NotificationStatusEventRepository;
 import com.example.notifications.tenant.Tenant;
@@ -11,7 +10,6 @@ import com.example.notifications.tenant.TenantService;
 import com.example.notifications.tenant.TenantStatus;
 import com.example.notifications.template.Template;
 import com.example.notifications.template.TemplateRepository;
-import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
@@ -33,14 +31,12 @@ public class NotificationService {
     private final List<NotificationValidator> validators;
     private final DeliveryAttemptRepository deliveryAttemptRepository;
     private final NotificationStatusEventRepository notificationStatusEventRepository;
-    private final ApplicationEventPublisher eventPublisher;
 
     public NotificationService(NotificationRepository notificationRepository, TemplateRepository templateRepository,
                                 TenantService tenantService, ChannelConfigService channelConfigService,
                                 NotificationFactory notificationFactory, List<NotificationValidator> validators,
                                 DeliveryAttemptRepository deliveryAttemptRepository,
-                                NotificationStatusEventRepository notificationStatusEventRepository,
-                                ApplicationEventPublisher eventPublisher) {
+                                NotificationStatusEventRepository notificationStatusEventRepository) {
         this.notificationRepository = notificationRepository;
         this.templateRepository = templateRepository;
         this.tenantService = tenantService;
@@ -49,7 +45,6 @@ public class NotificationService {
         this.validators = validators;
         this.deliveryAttemptRepository = deliveryAttemptRepository;
         this.notificationStatusEventRepository = notificationStatusEventRepository;
-        this.eventPublisher = eventPublisher;
     }
 
     public Notification send(Long tenantId, SendNotificationRequest request) {
@@ -103,8 +98,9 @@ public class NotificationService {
         Notification notification = notificationRepository.findByIdAndTenantId(id, tenantId)
                 .orElseThrow(() -> NotFoundException.of("Notification", id));
         notification.transitionTo(NotificationStatus.CANCELLED, "cancelled by tenant admin");
+        // save() auto-publishes the event registered by transitionTo() (AbstractAggregateRoot
+        // @DomainEvents), so the cancel's audit row commits with this transaction.
         Notification saved = notificationRepository.save(notification);
-        publishPendingEvent(saved);
         return saved;
     }
 
@@ -133,13 +129,6 @@ public class NotificationService {
         return new NotificationDetail(n.getId(), n.getTenantId(), n.getTemplateId(), n.getChannel(), n.getRecipient(),
                 n.getStatus(), n.getScheduledAt(), n.getAttemptCount(), n.getMaxAttempts(), n.getCreatedAt(),
                 attempts, events);
-    }
-
-    private void publishPendingEvent(Notification notification) {
-        NotificationStatusChangedEvent event = notification.consumePendingEvent();
-        if (event != null) {
-            eventPublisher.publishEvent(event);
-        }
     }
 
     private Template loadSendableTemplate(Long tenantId, Long templateId) {

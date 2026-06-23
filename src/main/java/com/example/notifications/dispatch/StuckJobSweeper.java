@@ -1,13 +1,11 @@
 package com.example.notifications.dispatch;
 
-import com.example.notifications.common.NotificationStatusChangedEvent;
 import com.example.notifications.notification.Notification;
 import com.example.notifications.notification.NotificationRepository;
 import com.example.notifications.notification.NotificationStatus;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
@@ -23,14 +21,14 @@ public class StuckJobSweeper {
     private static final Logger log = LoggerFactory.getLogger(StuckJobSweeper.class);
 
     private final NotificationRepository notificationRepository;
-    private final ApplicationEventPublisher eventPublisher;
+    private final RetryDecision retryDecision;
 
     @Value("${dispatch.stuck-job-timeout-ms}")
     private long stuckJobTimeoutMs;
 
-    public StuckJobSweeper(NotificationRepository notificationRepository, ApplicationEventPublisher eventPublisher) {
+    public StuckJobSweeper(NotificationRepository notificationRepository, RetryDecision retryDecision) {
         this.notificationRepository = notificationRepository;
-        this.eventPublisher = eventPublisher;
+        this.retryDecision = retryDecision;
     }
 
     @Scheduled(fixedDelayString = "${dispatch.sweep-interval-ms}")
@@ -39,19 +37,14 @@ public class StuckJobSweeper {
         Instant cutoff = Instant.now().minusMillis(stuckJobTimeoutMs);
         List<Notification> stuck = notificationRepository.findByStatusAndUpdatedAtBefore(NotificationStatus.IN_PROGRESS, cutoff);
         for (Notification notification : stuck) {
-            NotificationStatus next = notification.getAttemptCount() < notification.getMaxAttempts()
-                    ? NotificationStatus.RETRY_SCHEDULED
-                    : NotificationStatus.DEAD_LETTER;
+            NotificationStatus next = retryDecision.nextStatusAfterExhaustion(notification);
             notification.transitionTo(next, "reset by stuck-job sweeper after timeout");
             if (next == NotificationStatus.RETRY_SCHEDULED) {
                 notification.scheduleRetryAt(Instant.now());
             }
+            // save() auto-publishes the event registered by transitionTo() (AbstractAggregateRoot
+            // @DomainEvents), so the recovery's audit row commits with this transaction.
             notificationRepository.save(notification);
-
-            NotificationStatusChangedEvent event = notification.consumePendingEvent();
-            if (event != null) {
-                eventPublisher.publishEvent(event);
-            }
             log.warn("Recovered stuck notification {} (IN_PROGRESS since before {}) -> {}",
                     notification.getId(), cutoff, next);
         }
